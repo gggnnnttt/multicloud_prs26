@@ -7,7 +7,10 @@ from tkinter import filedialog, ttk
 
 from tkinterdnd2 import DND_FILES, TkinterDnD
 
-PREFIX = "uploads/"
+from encrypt import decrypt, encrypt
+
+PLAIN = "uploads/"  # old files, uploaded before encryption
+ENCRYPTED = "encrypted/"  # new files: content and name encrypted
 
 
 class App:
@@ -15,6 +18,7 @@ class App:
         self.providers = providers
         self.backends = {}
         self.files = {}
+        self.names = {}
         self.results = queue.Queue()
 
         self.root = TkinterDnD.Tk()
@@ -82,9 +86,16 @@ class App:
     def refresh(self):
         for provider in self.providers:
             self.background(
-                lambda p=provider: self.connect(p).keys(PREFIX),
+                lambda p=provider: self.list_files(p),
                 lambda result, p=provider: self.listed(p.name, result),
             )
+
+    def list_files(self, provider):
+        backend = self.connect(provider)
+        files = {key: key.removeprefix(PLAIN) for key in backend.keys(PLAIN)}
+        for key in backend.keys(ENCRYPTED):
+            files[key] = decrypt(bytes.fromhex(key.removeprefix(ENCRYPTED))).decode()
+        return files
 
     def listed(self, name, result):
         if isinstance(result, Exception):
@@ -93,15 +104,17 @@ class App:
             self.files[name] = set()
         else:
             bucket = self.backends[name].bucket
-            self.status[name].config(text=f"connected to '{bucket}', {len(result)} files in {PREFIX}", fg="green")
-            self.files[name] = {key.removeprefix(PREFIX) for key in result}
+            self.status[name].config(text=f"connected to '{bucket}', {len(result)} files", fg="green")
+            self.names.update(result)
+            self.files[name] = set(result)
         self.redraw()
 
     def redraw(self):
         self.table.delete(*self.table.get_children())
-        for filename in sorted(set().union(*self.files.values())):
-            marks = ["stored" if filename in self.files.get(p.name, ()) else "-" for p in self.providers]
-            self.table.insert("", "end", text=filename, values=marks)
+        for key in sorted(set().union(*self.files.values()), key=lambda k: (k.startswith(ENCRYPTED), self.names[k])):
+            kind = "encrypted" if key.startswith(ENCRYPTED) else "plain"
+            marks = [kind if key in self.files.get(p.name, ()) else "-" for p in self.providers]
+            self.table.insert("", "end", iid=key, text=self.names[key], values=marks)
 
     def on_drop(self, event):
         for path in map(Path, self.root.tk.splitlist(event.data)):
@@ -111,13 +124,15 @@ class App:
                 self.write(f"skipped {path}: not a file")
 
     def upload(self, path):
-        data = path.read_bytes()
+        key = ENCRYPTED + encrypt(path.name.encode()).hex()
+        data = encrypt(path.read_bytes())
         digest = hashlib.sha256(data).hexdigest()
-        self.write(f"{path.name}: {len(data)} bytes, sha256 {digest[:16]}, uploading to all clouds")
+        self.names[key] = path.name
+        self.write(f"{path.name}: encrypted, stored as {key}")
         for provider in self.providers:
             self.background(
-                lambda p=provider: self.roundtrip(p, PREFIX + path.name, data),
-                lambda result, p=provider: self.uploaded(p.name, path.name, digest, result),
+                lambda p=provider: self.roundtrip(p, key, data),
+                lambda result, p=provider: self.uploaded(p.name, key, digest, result),
             )
 
     def roundtrip(self, provider, key, data):
@@ -125,7 +140,8 @@ class App:
         backend.put(key, data)
         return hashlib.sha256(backend.get(key)).hexdigest()
 
-    def uploaded(self, name, filename, digest, result):
+    def uploaded(self, name, key, digest, result):
+        filename = self.names[key]
         if isinstance(result, Exception):
             self.write(f"{name}: upload of {filename} FAILED: {result}")
             return
@@ -133,23 +149,23 @@ class App:
             self.write(f"{name}: {filename} read back with WRONG hash {result[:16]}")
             return
         self.write(f"  -> {name}: uploaded, read back, hash matches")
-        self.files.setdefault(name, set()).add(filename)
+        self.files.setdefault(name, set()).add(key)
         self.redraw()
 
     def on_double_click(self, event):
         item = self.table.identify_row(event.y)
         if not item:
             return
-        filename = self.table.item(item, "text")
-        self.write(f"downloading {filename}...")
-        self.background(lambda: self.fetch(filename), lambda result: self.downloaded(filename, result))
+        self.write(f"downloading {self.names[item]}...")
+        self.background(lambda: self.fetch(item), lambda result: self.downloaded(self.names[item], result))
 
-    def fetch(self, filename):
+    def fetch(self, key):
         errors = []
         for provider in self.providers:
-            if filename in self.files.get(provider.name, ()):
+            if key in self.files.get(provider.name, ()):
                 try:
-                    return self.connect(provider).get(PREFIX + filename), provider.name
+                    data = self.connect(provider).get(key)
+                    return (decrypt(data) if key.startswith(ENCRYPTED) else data), provider.name
                 except Exception as e:
                     errors.append(f"{provider.name}: {e}")
         raise RuntimeError("no cloud could deliver the file; " + "; ".join(errors))
