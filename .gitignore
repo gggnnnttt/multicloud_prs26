@@ -1,1 +1,22 @@
+# secrets
 .env
+*.json.key
+service-account*.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# editors / OS
+.idea/
+.vscode/
+.DS_Store
+
+# Claude Code local settings
+.claude/settings.local.json
+
+# local notes / scratch
+TODO.md
+smoketest.py
