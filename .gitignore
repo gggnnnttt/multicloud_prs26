@@ -20,3 +20,4 @@ venv/
 # local notes / scratch
 TODO.md
 smoketest.py
+ok/
